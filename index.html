@@ -1,0 +1,305 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>Classic Invader Retro</title>
+    <style>
+        body {
+            margin: 0;
+            padding: 0;
+            overflow: hidden;
+            background-color: #000022; /* 画像に合わせた深い紺色 */
+            touch-action: none;
+            font-family: 'Courier New', Courier, monospace;
+        }
+        canvas {
+            display: block;
+            image-rendering: pixelated;
+        }
+    </style>
+</head>
+<body>
+
+<canvas id="gameCanvas"></canvas>
+
+<script>
+    const canvas = document.getElementById('gameCanvas');
+    const ctx = canvas.getContext('2d');
+
+    // ゲーム定数
+    const ROWS = 5;
+    const COLS = 11;
+    const COLORS = ['#00ff00', '#00ff00', '#00ffff', '#00ffff', '#ff00ff']; // 緑、緑、シアン、シアン、ピンク
+    
+    let width, height, scale;
+    let score = 0;
+    let hiScore = 5000;
+    let player = { x: 0, y: 0, w: 40, h: 25 };
+    let invaders = [];
+    let bullets = [];
+    let enemyBullets = [];
+    let bunkers = [];
+    let invaderDir = 1;
+    let invaderStepY = 0;
+    let invaderTimer = 0;
+    let invaderSpeed = 40; // フレーム数
+    let frameCount = 0;
+    let animationState = 0;
+    let gameState = 'playing';
+
+    // スプライトデータ (8x8ピクセル)
+    const sprites = {
+        invader1: [
+            [0,0,0,1,1,0,0,0], [0,0,1,1,1,1,0,0], [0,1,1,1,1,1,1,0], [1,1,0,1,1,0,1,1],
+            [1,1,1,1,1,1,1,1], [0,0,1,0,0,1,0,0], [0,1,0,1,1,0,1,0], [1,0,1,0,0,1,0,1]
+        ],
+        invader2: [
+            [0,0,1,0,0,1,0,0], [0,0,0,1,1,0,0,0], [0,1,1,1,1,1,1,0], [1,1,0,1,1,0,1,1],
+            [1,1,1,1,1,1,1,1], [1,0,1,1,1,1,0,1], [1,0,1,0,0,1,0,1], [0,0,0,1,1,0,0,0]
+        ]
+    };
+
+    function init() {
+        resize();
+        resetGame();
+        requestAnimationFrame(gameLoop);
+    }
+
+    function resize() {
+        width = window.innerWidth;
+        height = window.innerHeight;
+        canvas.width = width;
+        canvas.height = height;
+        scale = Math.min(width / 400, height / 600);
+        
+        player.w = 30 * scale;
+        player.h = 15 * scale;
+        player.y = height - 80 * scale;
+        player.x = width / 2;
+        
+        createBunkers();
+    }
+
+    function resetGame() {
+        invaders = [];
+        const spacingX = 30 * scale;
+        const spacingY = 30 * scale;
+        const offsetX = (width - (COLS * spacingX)) / 2;
+        
+        for (let r = 0; r < ROWS; r++) {
+            for (let c = 0; c < COLS; c++) {
+                invaders.push({
+                    x: offsetX + c * spacingX,
+                    y: 120 * scale + r * spacingY,
+                    w: 20 * scale,
+                    h: 18 * scale,
+                    color: COLORS[r],
+                    alive: true,
+                    row: r
+                });
+            }
+        }
+        bullets = [];
+        enemyBullets = [];
+        invaderSpeed = 40;
+        gameState = 'playing';
+    }
+
+    function createBunkers() {
+        bunkers = [];
+        const numBunkers = 4;
+        const bWidth = 50 * scale;
+        const bHeight = 40 * scale;
+        const spacing = (width - (numBunkers * bWidth)) / (numBunkers + 1);
+        
+        for (let i = 0; i < numBunkers; i++) {
+            bunkers.push({
+                x: spacing + i * (bWidth + spacing),
+                y: player.y - 60 * scale,
+                w: bWidth,
+                h: bHeight,
+                health: Array(100).fill(1) // 簡易的な耐久度
+            });
+        }
+    }
+
+    function drawPixel(x, y, size, color) {
+        ctx.fillStyle = color;
+        ctx.fillRect(x, y, size, size);
+    }
+
+    function drawInvader(inv) {
+        const pSize = inv.w / 8;
+        const sprite = animationState === 0 ? sprites.invader1 : sprites.invader2;
+        
+        for (let r = 0; r < 8; r++) {
+            for (let c = 0; c < 8; c++) {
+                if (sprite[r][c]) {
+                    ctx.fillStyle = inv.color;
+                    ctx.fillRect(inv.x + c * pSize, inv.y + r * pSize, pSize + 0.5, pSize + 0.5);
+                }
+            }
+        }
+    }
+
+    function drawBunkers() {
+        bunkers.forEach(b => {
+            ctx.fillStyle = '#ff3333'; // クラシックな赤
+            // 本来はピクセル単位で削れるが、ここでは矩形で描画
+            ctx.fillRect(b.x, b.y, b.w, b.h);
+            // 下の部分をアーチ状に削る（画像再現）
+            ctx.fillStyle = '#000022';
+            ctx.fillRect(b.x + b.w * 0.25, b.y + b.h * 0.6, b.w * 0.5, b.h * 0.5);
+        });
+    }
+
+    function handleInteraction(ex) {
+        if (gameState !== 'playing') {
+            score = 0;
+            resetGame();
+            createBunkers();
+            return;
+        }
+        player.x = ex;
+        // 発射制限
+        if (bullets.length < 1) {
+            bullets.push({ x: player.x, y: player.y, v: -10 * scale });
+        }
+    }
+
+    window.addEventListener('mousedown', (e) => handleInteraction(e.clientX));
+    window.addEventListener('touchstart', (e) => {
+        handleInteraction(e.touches[0].clientX);
+        e.preventDefault();
+    }, { passive: false });
+
+    window.addEventListener('resize', resize);
+
+    function update() {
+        if (gameState !== 'playing') return;
+
+        frameCount++;
+
+        // インベーダーの移動（一定間隔）
+        if (frameCount % Math.max(1, Math.floor(invaderSpeed)) === 0) {
+            animationState = 1 - animationState;
+            let hitEdge = false;
+            invaders.forEach(inv => {
+                if (!inv.alive) return;
+                inv.x += 10 * scale * invaderDir;
+                if (inv.x + inv.w > width - 10 || inv.x < 10) hitEdge = true;
+            });
+
+            if (hitEdge) {
+                invaderDir *= -1;
+                invaders.forEach(inv => {
+                    inv.y += 15 * scale;
+                    if (inv.y + inv.h > player.y) gameState = 'over';
+                });
+            }
+        }
+
+        // 弾の更新
+        bullets.forEach((b, i) => {
+            b.y += b.v;
+            if (b.y < 0) bullets.splice(i, 1);
+
+            invaders.forEach(inv => {
+                if (inv.alive && b.x > inv.x && b.x < inv.x + inv.w && b.y > inv.y && b.y < inv.y + inv.h) {
+                    inv.alive = false;
+                    bullets.splice(i, 1);
+                    score += 10;
+                    invaderSpeed *= 0.98; // 敵が減ると速くなる
+                }
+            });
+        });
+
+        // 敵の攻撃（ランダム）
+        if (Math.random() < 0.02) {
+            const aliveInvaders = invaders.filter(i => i.alive);
+            if (aliveInvaders.length > 0) {
+                const shooter = aliveInvaders[Math.floor(Math.random() * aliveInvaders.length)];
+                enemyBullets.push({ x: shooter.x + shooter.w/2, y: shooter.y + shooter.h, v: 5 * scale });
+            }
+        }
+
+        enemyBullets.forEach((eb, i) => {
+            eb.y += eb.v;
+            if (eb.y > height) enemyBullets.splice(i, 1);
+            
+            // 自機との判定
+            if (eb.x > player.x - player.w/2 && eb.x < player.x + player.w/2 && eb.y > player.y && eb.y < player.y + player.h) {
+                gameState = 'over';
+            }
+        });
+
+        if (invaders.filter(i => i.alive).length === 0) {
+            resetGame();
+        }
+    }
+
+    function draw() {
+        ctx.clearRect(0, 0, width, height);
+
+        // ヘッダー情報（画像再現）
+        ctx.fillStyle = '#fff';
+        ctx.font = `${16 * scale}px monospace`;
+        ctx.textAlign = 'center';
+        ctx.fillText('SCORE <1>', width * 0.2, 30 * scale);
+        ctx.fillText('HI-SCORE', width * 0.5, 30 * scale);
+        ctx.fillText('SCORE <2>', width * 0.8, 30 * scale);
+        
+        ctx.fillText(score.toString().padStart(5, '0'), width * 0.2, 55 * scale);
+        ctx.fillText(hiScore.toString().padStart(5, '0'), width * 0.5, 55 * scale);
+        ctx.fillText('00000', width * 0.8, 55 * scale);
+
+        // インベーダー
+        invaders.forEach(inv => {
+            if (inv.alive) drawInvader(inv);
+        });
+
+        // トーチカ
+        drawBunkers();
+
+        // プレイヤー
+        ctx.fillStyle = '#00ffff'; // シアン
+        ctx.fillRect(player.x - player.w / 2, player.y, player.w, player.h);
+        ctx.fillRect(player.x - 2 * scale, player.y - 5 * scale, 4 * scale, 5 * scale);
+
+        // 弾
+        ctx.fillStyle = '#fff';
+        bullets.forEach(b => ctx.fillRect(b.x - 1, b.y, 2 * scale, 10 * scale));
+        ctx.fillStyle = '#ff0';
+        enemyBullets.forEach(eb => ctx.fillRect(eb.x - 1, eb.y, 2 * scale, 10 * scale));
+
+        // 下のライン
+        ctx.strokeStyle = '#ff3366';
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.moveTo(0, height - 30 * scale);
+        ctx.lineTo(width, height - 30 * scale);
+        ctx.stroke();
+
+        if (gameState === 'over') {
+            ctx.fillStyle = 'rgba(255, 0, 0, 0.5)';
+            ctx.fillRect(0, 0, width, height);
+            ctx.fillStyle = '#fff';
+            ctx.font = `${30 * scale}px monospace`;
+            ctx.fillText('GAME OVER', width/2, height/2);
+            ctx.font = `${15 * scale}px monospace`;
+            ctx.fillText('TAP TO RESTART', width/2, height/2 + 40 * scale);
+        }
+    }
+
+    function gameLoop() {
+        update();
+        draw();
+        requestAnimationFrame(gameLoop);
+    }
+
+    window.onload = init;
+</script>
+
+</body>
+</html>
